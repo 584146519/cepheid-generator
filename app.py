@@ -1,5 +1,221 @@
-def predict(inputs):
-    output = model(inputs)
-    period = output[:, 0]
-    curves = output[:, 1:].reshape(-1, 3, 400)
-    return period, curves
+import csv
+import io
+import json
+from pathlib import Path
+
+import numpy as np
+import streamlit as st
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from matplotlib.ticker import AutoMinorLocator, MultipleLocator
+
+from inference import load_model, predict
+
+
+@st.cache_data
+def load_coverage():
+    with Path(__file__).with_name("grid_coverage.json").open() as source:
+        return json.load(source)
+
+
+def grid_weights(value, nodes):
+    upper = int(np.searchsorted(nodes, value))
+    if upper < len(nodes) and nodes[upper] == value:
+        return [(nodes[upper], 1.0)]
+    left, right = nodes[upper - 1], nodes[upper]
+    fraction = (value - left) / (right - left)
+    return [(left, 1 - fraction), (right, fraction)]
+
+
+def tracked_value(mass, tracks, column):
+    return sum(weight * np.interp(mass, points[:, 0], points[:, column])
+               for points, weight in tracks)
+
+
+def bounded_input(label, key, lower, upper, default, **options):
+    current = st.session_state.get(key, default)
+    value = max(lower, min(upper, current))
+    if key in st.session_state and value != current:
+        st.session_state[key] = value
+    if key not in st.session_state:
+        st.session_state[key] = value
+    return st.number_input(label, min_value=lower, max_value=upper, key=key, **options)
+
+
+def make_figure(phase, bands, curves, period):
+    figure = Figure(figsize=(7.3, 5.7), layout="constrained", facecolor="white")
+    FigureCanvasAgg(figure)
+    axes = figure.subplots(len(bands), 1, sharex=True)
+    colors = ("#262626", "#2156A0", "#A83228")
+    for ax, band, curve, color in zip(axes, bands, curves, colors):
+        ax.plot(np.r_[phase, 1.0], np.r_[curve, curve[0]], color=color, lw=1.5)
+        ax.text(.98, .88, band, transform=ax.transAxes, color=color, ha="right",
+                va="top", fontsize=10, family="serif",
+                bbox={"facecolor": "white", "edgecolor": "none", "alpha": .9, "pad": 2})
+        ax.invert_yaxis()
+        ax.tick_params(which="both", direction="in", top=True, right=True, labelsize=9)
+        ax.tick_params(which="major", length=5)
+        ax.tick_params(which="minor", length=2.5)
+        ax.yaxis.set_minor_locator(AutoMinorLocator(2))
+        ax.xaxis.set_major_locator(MultipleLocator(.2))
+        ax.xaxis.set_minor_locator(AutoMinorLocator(4))
+        for spine in ax.spines.values():
+            spine.set_linewidth(.8)
+    axes[-1].set(xlim=(0, 1), xlabel="Pulsation phase")
+    figure.supylabel("Magnitude (mag)", family="serif", fontsize=11)
+    figure.suptitle(f"Model light curves   |   $P = {period:.5f}$ d", family="serif", fontsize=12)
+    png = io.BytesIO()
+    figure.savefig(png, format="png", dpi=240, facecolor="white")
+    return png.getvalue()
+
+
+st.set_page_config(page_title="Jerry’s Classical Cepheid Generator", layout="wide")
+st.html("""
+<style>
+.stMainBlockContainer {
+    padding-top: 3.5rem;
+    max-width: 1280px;
+}
+.stMainBlockContainer h1 {
+    font-size: clamp(1.5rem, 5vw, 2.25rem);
+    line-height: 1.15;
+    padding-bottom: 0.35rem;
+}
+.st-key-mobile_parameter_toggle {
+    display: none;
+}
+@media (max-width: 760px) {
+    .st-key-generator_layout [data-testid="stHorizontalBlock"] {
+        flex-direction: column;
+    }
+    .st-key-generator_layout [data-testid="stColumn"] {
+        width: 100%;
+        flex: 1 1 auto;
+    }
+    .st-key-mobile_parameter_toggle {
+        display: block;
+    }
+    .stMainBlockContainer {
+        padding-inline: 1rem;
+    }
+}
+</style>
+""")
+st.title("Jerry’s Classical Cepheid Generator")
+
+model = st.cache_resource(load_model)()
+coverage = load_coverage()
+metal_nodes = sorted(float(z) for z in coverage)
+mixing_nodes = [1.5, 1.7]
+
+with st.container(key="generator_layout"):
+    parameter_column, result_column = st.columns([1, 2], gap="large")
+
+with parameter_column, st.container(key="parameter_panel"):
+    show_mobile_parameters = st.toggle("Edit model parameters", key="mobile_parameter_toggle")
+    if not show_mobile_parameters:
+        st.html("<style>@media (max-width: 760px) { "
+                ".st-key-parameter_fields { display: none; } }</style>")
+    parameter_panel = st.container(key="parameter_fields", border=True)
+
+with parameter_panel:
+    st.subheader("Model parameters")
+    st.caption("Changes update the light curves automatically.")
+    interpolate = st.checkbox("Allow intermediate composition and mixing length (experimental)")
+    preset_z, preset_alpha = st.session_state.get("grid_preset", (metal_nodes[1], mixing_nodes[0]))
+    if interpolate:
+        hydrogen_nodes = [round(1 - z - coverage[str(z)]["Y"], 4) for z in metal_nodes]
+        hydrogen = st.number_input("Hydrogen mass fraction X", min(hydrogen_nodes), max(hydrogen_nodes),
+                                   round(1 - preset_z - coverage[str(preset_z)]["Y"], 4),
+                                   step=.0001, format="%.4f")
+        metals = st.number_input("Metal mass fraction Z", metal_nodes[0], metal_nodes[-1],
+                                 preset_z, step=.0001, format="%.4f")
+        mixing_length = st.number_input("Mixing length α", mixing_nodes[0], mixing_nodes[-1],
+                                        preset_alpha, step=.01, format="%.2f")
+    else:
+        metals = st.selectbox(
+            "Chemical composition (grid)", metal_nodes, index=metal_nodes.index(preset_z),
+            format_func=lambda z: f"X = {1 - z - coverage[str(z)]['Y']:.3f}, Z = {z:.3f}",
+            key="grid_composition",
+        )
+        mixing_length = st.selectbox("Mixing length α (grid)", mixing_nodes,
+                                     index=mixing_nodes.index(preset_alpha), key="grid_mixing_length")
+        st.session_state["grid_preset"] = (metals, mixing_length)
+        hydrogen = round(1 - metals - coverage[str(metals)]["Y"], 4)
+
+    composition = grid_weights(metals, metal_nodes)
+    helium = 1 - hydrogen - metals
+    grid_helium = sum(weight * coverage[str(z)]["Y"] for z, weight in composition)
+    if interpolate and not np.isclose(helium, grid_helium, rtol=0, atol=.00005):
+        st.caption("This X and Z combination is off the original composition grid. "
+                   "The ranges below use Z and α as a guide.")
+    st.caption(f"X = {hydrogen:.4f} · Y = {helium:.4f} · Z = {metals:.4f} · α = {mixing_length:.2f}")
+    relation = st.selectbox("Mass–luminosity relation", ("A", "B"))
+
+    tracks = [
+        (np.asarray(coverage[str(z)]["tracks"][f"{alpha}/{relation}"]), z_weight * alpha_weight)
+        for z, z_weight in composition
+        for alpha, alpha_weight in grid_weights(mixing_length, mixing_nodes)
+    ]
+    mass_min = max(points[0, 0] for points, _ in tracks)
+    mass_max = min(points[-1, 0] for points, _ in tracks)
+    mass = bounded_input(f"Mass (M☉) · {mass_min:.2f}–{mass_max:.2f}", "mass",
+                         mass_min, mass_max, 7.0, step=.01, format="%.3f")
+
+    log_min = round(tracked_value(mass_min, tracks, 1), 4)
+    log_max = round(tracked_value(mass_max, tracks, 1), 4)
+    grid_luminosity = round(tracked_value(mass, tracks, 1), 4)
+    log_luminosity = bounded_input(f"log₁₀(L/L☉) · {log_min:.4f}–{log_max:.4f}", "logL",
+                                   log_min, log_max, grid_luminosity, step=.001, format="%.4f")
+    st.caption(f"Grid relation at this mass gives log₁₀(L/L☉) = {grid_luminosity:.4f}.")
+
+    temp_min = int(np.ceil(round(tracked_value(mass, tracks, 2), 6)))
+    temp_max = int(np.floor(round(tracked_value(mass, tracks, 3), 6)))
+    temperature = bounded_input(f"Effective temperature (K) · {temp_min}–{temp_max}", "teff",
+                                temp_min, temp_max, 5200, step=10)
+    st.caption("Temperature limits follow the selected grid relation at this mass. "
+               "Between grid points, the limits are interpolated.")
+
+    if not np.isclose(log_luminosity, grid_luminosity, atol=.00005, rtol=0):
+        st.caption("The selected luminosity differs from the grid relation at this mass.")
+
+period, curves = predict(model, [mass, log_luminosity, temperature, hydrogen, metals,
+                                 mixing_length, int(relation == "B")])
+phase = model["phase"]
+bands = model["bands"].tolist()
+band_labels = [r"Gaia $G$", r"Gaia $G_{\mathrm{BP}}$", r"Gaia $G_{\mathrm{RP}}$"]
+metric_labels = ["Gaia G", "Gaia BP", "Gaia RP"]
+
+mean_magnitudes = curves.mean(axis=-1)
+amplitudes = np.ptp(curves, axis=-1)
+png = make_figure(phase, band_labels, curves, period)
+result_column.image(png, width=780, alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
+
+csv_buffer = io.StringIO()
+writer = csv.writer(csv_buffer)
+writer.writerow(["phase", "time_days", "period_days", *bands,
+                 "mass_solar", "logL", "teff_K", "X", "Y", "Z", "alpha", "ML",
+                 *[f"{band}_mean_mag" for band in bands]])
+for phase_value, magnitudes in zip(phase, curves.T):
+    writer.writerow([phase_value, phase_value * period, period, *magnitudes,
+                     mass, log_luminosity, temperature, round(hydrogen, 10), round(helium, 10),
+                     metals, mixing_length, relation, *mean_magnitudes])
+with result_column:
+    downloads = st.container(horizontal=True)
+    downloads.download_button("Download light-curve CSV", csv_buffer.getvalue(),
+                                 file_name="cepheid_light_curves.csv", mime="text/csv", on_click="ignore")
+    downloads.download_button("Download figure PNG", png, file_name="cepheid_light_curves.png",
+                                 mime="image/png", on_click="ignore")
+
+
+    with st.expander("Period, amplitudes and mean magnitudes"):
+        st.markdown(f"**Pulsation period** {period:.5f} days")
+        rows = ["| Band | Amplitude (mag) | Mean (mag) |", "| :--- | ---: | ---: |"]
+        for band, amplitude, mean in zip(metric_labels, amplitudes, mean_magnitudes):
+            rows.append(f"| {band} | {amplitude:.4f} | {mean:.4f} |")
+        st.markdown("\n".join(rows))
+        st.caption("Mean magnitudes average the 400 phase samples. Amplitudes are peak to peak. "
+                   "Phase zero uses the faintest Gaia G point in the reference grid.")
+
+    st.caption("Neural network trained on theoretical pulsation models. "
+               "[Contact Jerry](mailto:jerr@mail.bnu.edu.cn)")
