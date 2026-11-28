@@ -74,15 +74,43 @@ st.html("""
 <style>
 .stMainBlockContainer {
     padding-top: 3.5rem;
-    max-width: 1280px;
+    max-width: 1840px;
+    padding-inline: clamp(1.5rem, 3vw, 3.5rem);
 }
 .stMainBlockContainer h1 {
     font-size: clamp(1.5rem, 5vw, 2.25rem);
     line-height: 1.15;
     padding-bottom: 0.35rem;
 }
-.st-key-mobile_parameter_toggle {
+.st-key-mobile_parameter_toggle,
+.st-key-mobile_metrics {
     display: none;
+}
+.st-key-curve_preview [data-testid="stImage"] img {
+    width: 100%;
+    height: auto;
+}
+@media (min-width: 761px) {
+    .stMainBlockContainer { padding-top: 2.5rem; }
+    .st-key-generator_layout > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"] {
+        gap: clamp(1.25rem, 2.5vw, 2.75rem);
+    }
+    .st-key-generator_layout [data-testid="stColumn"]:has(.st-key-parameter_panel) {
+        flex: 0 0 clamp(310px, 27vw, 405px);
+    }
+    .st-key-parameter_fields [data-testid="stVerticalBlock"] {
+        gap: 0.5rem;
+    }
+    .st-key-curve_preview {
+        max-width: min(100%, 1020px, max(650px, calc((100vh - 9rem) * 1.28)));
+    }
+}
+.st-key-desktop_metrics table,
+.st-key-mobile_metrics table {
+    width: 100%;
+}
+:is(.st-key-desktop_metrics, .st-key-mobile_metrics) :is(th, td) {
+    padding: 0.35rem 0.5rem;
 }
 @media (max-width: 760px) {
     .st-key-generator_layout [data-testid="stHorizontalBlock"] {
@@ -92,8 +120,12 @@ st.html("""
         width: 100%;
         flex: 1 1 auto;
     }
-    .st-key-mobile_parameter_toggle {
-        display: block;
+    .st-key-mobile_parameter_toggle,
+    .st-key-mobile_metrics {
+        display: flex;
+    }
+    .st-key-desktop_metrics {
+        display: none;
     }
     .stMainBlockContainer {
         padding-inline: 1rem;
@@ -118,9 +150,10 @@ with parameter_column, st.container(key="parameter_panel"):
                 ".st-key-parameter_fields { display: none; } }</style>")
     parameter_panel = st.container(key="parameter_fields", border=True)
 
+desktop_metrics = parameter_column.container(key="desktop_metrics", border=True)
+
 with parameter_panel:
     st.subheader("Model parameters")
-    st.caption("Changes update the light curves automatically.")
     interpolate = st.checkbox("Allow intermediate composition and mixing length (experimental)")
     preset_z, preset_alpha = st.session_state.get("grid_preset", (metal_nodes[1], mixing_nodes[0]))
     if interpolate:
@@ -130,18 +163,23 @@ with parameter_panel:
                                    step=.0001, format="%.4f")
         metals = st.number_input("Metal mass fraction Z", metal_nodes[0], metal_nodes[-1],
                                  preset_z, step=.0001, format="%.4f")
-        mixing_length = st.number_input("Mixing length α", mixing_nodes[0], mixing_nodes[-1],
-                                        preset_alpha, step=.01, format="%.2f")
     else:
         metals = st.selectbox(
             "Chemical composition (grid)", metal_nodes, index=metal_nodes.index(preset_z),
             format_func=lambda z: f"X = {1 - z - coverage[str(z)]['Y']:.3f}, Z = {z:.3f}",
             key="grid_composition",
         )
-        mixing_length = st.selectbox("Mixing length α (grid)", mixing_nodes,
-                                     index=mixing_nodes.index(preset_alpha), key="grid_mixing_length")
-        st.session_state["grid_preset"] = (metals, mixing_length)
         hydrogen = round(1 - metals - coverage[str(metals)]["Y"], 4)
+
+    mixing_column, relation_column = st.columns(2)
+    if interpolate:
+        mixing_length = mixing_column.number_input("Mixing length α", mixing_nodes[0], mixing_nodes[-1],
+                                                   preset_alpha, step=.01, format="%.2f")
+    else:
+        mixing_length = mixing_column.selectbox("Mixing length α (grid)", mixing_nodes,
+                                                index=mixing_nodes.index(preset_alpha), key="grid_mixing_length")
+        st.session_state["grid_preset"] = (metals, mixing_length)
+    relation = relation_column.selectbox("Mass–luminosity relation", ("A", "B"))
 
     composition = grid_weights(metals, metal_nodes)
     helium = 1 - hydrogen - metals
@@ -150,7 +188,6 @@ with parameter_panel:
         st.caption("This X and Z combination is off the original composition grid. "
                    "The ranges below use Z and α as a guide.")
     st.caption(f"X = {hydrogen:.4f} · Y = {helium:.4f} · Z = {metals:.4f} · α = {mixing_length:.2f}")
-    relation = st.selectbox("Mass–luminosity relation", ("A", "B"))
 
     tracks = [
         (np.asarray(coverage[str(z)]["tracks"][f"{alpha}/{relation}"]), z_weight * alpha_weight)
@@ -159,14 +196,17 @@ with parameter_panel:
     ]
     mass_min = max(points[0, 0] for points, _ in tracks)
     mass_max = min(points[-1, 0] for points, _ in tracks)
-    mass = bounded_input(f"Mass (M☉) · {mass_min:.2f}–{mass_max:.2f}", "mass",
-                         mass_min, mass_max, 7.0, step=.01, format="%.3f")
+    mass_column, luminosity_column = st.columns(2)
+    with mass_column:
+        mass = bounded_input(f"Mass (M☉) · {mass_min:.2f}–{mass_max:.2f}", "mass",
+                             mass_min, mass_max, 7.0, step=.01, format="%.3f")
 
     log_min = round(tracked_value(mass_min, tracks, 1), 4)
     log_max = round(tracked_value(mass_max, tracks, 1), 4)
     grid_luminosity = round(tracked_value(mass, tracks, 1), 4)
-    log_luminosity = bounded_input(f"log₁₀(L/L☉) · {log_min:.4f}–{log_max:.4f}", "logL",
-                                   log_min, log_max, grid_luminosity, step=.001, format="%.4f")
+    with luminosity_column:
+        log_luminosity = bounded_input(f"log₁₀(L/L☉) · {log_min:.4f}–{log_max:.4f}", "logL",
+                                       log_min, log_max, grid_luminosity, step=.001, format="%.4f")
     st.caption(f"Grid relation at this mass gives log₁₀(L/L☉) = {grid_luminosity:.4f}.")
 
     temp_min = int(np.ceil(round(tracked_value(mass, tracks, 2), 6)))
@@ -189,7 +229,15 @@ metric_labels = ["Gaia G", "Gaia BP", "Gaia RP"]
 mean_magnitudes = curves.mean(axis=-1)
 amplitudes = np.ptp(curves, axis=-1)
 png = make_figure(phase, band_labels, curves, period)
-result_column.image(png, width=780, alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
+with result_column.container(key="curve_preview"):
+    st.image(png, width="stretch", alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
+
+rows = ["| Band | Amplitude (mag) | Mean (mag) |", "| :--- | ---: | ---: |"]
+for band, amplitude, mean in zip(metric_labels, amplitudes, mean_magnitudes):
+    rows.append(f"| {band} | {amplitude:.4f} | {mean:.4f} |")
+metrics = f"**Pulsation period** {period:.5f} days\n\n" + "\n".join(rows)
+with desktop_metrics:
+    st.markdown(metrics)
 
 csv_buffer = io.StringIO()
 writer = csv.writer(csv_buffer)
@@ -207,15 +255,11 @@ with result_column:
     downloads.download_button("Download figure PNG", png, file_name="cepheid_light_curves.png",
                                  mime="image/png", on_click="ignore")
 
+    with st.container(key="mobile_metrics"):
+        with st.expander("Period, amplitudes and mean magnitudes"):
+            st.markdown(metrics)
 
-    with st.expander("Period, amplitudes and mean magnitudes"):
-        st.markdown(f"**Pulsation period** {period:.5f} days")
-        rows = ["| Band | Amplitude (mag) | Mean (mag) |", "| :--- | ---: | ---: |"]
-        for band, amplitude, mean in zip(metric_labels, amplitudes, mean_magnitudes):
-            rows.append(f"| {band} | {amplitude:.4f} | {mean:.4f} |")
-        st.markdown("\n".join(rows))
-        st.caption("Mean magnitudes average the 400 phase samples. Amplitudes are peak to peak. "
-                   "Phase zero uses the faintest Gaia G point in the reference grid.")
-
+    st.caption("Mean magnitudes average the 400 phase samples. Amplitudes are peak to peak. "
+               "Phase zero uses the faintest Gaia G point in the reference grid.")
     st.caption("Neural network trained on theoretical pulsation models. "
                "[Contact Jerry](mailto:jerr@mail.bnu.edu.cn)")
