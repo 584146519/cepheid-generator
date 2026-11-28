@@ -69,18 +69,33 @@ def make_figure(phase, bands, curves, period):
     return png.getvalue()
 
 
-st.set_page_config(page_title="Jerry’s Classical Cepheid Generator", layout="wide")
+st.set_page_config(page_title="Jerry’s Classical Cepheid Generator", layout="centered")
+st.html("""
+<style>
+.stMainBlockContainer {
+    padding-top: 3.5rem;
+}
+.stMainBlockContainer h1 {
+    font-size: clamp(1.5rem, 5vw, 2.25rem);
+    line-height: 1.15;
+    padding-bottom: 0.35rem;
+}
+@media (max-width: 600px) {
+    .stMainBlockContainer {
+        padding-inline: 1rem;
+    }
+}
+</style>
+""")
 st.title("Jerry’s Classical Cepheid Generator")
-st.caption("Neural network trained on a grid of theoretical pulsation models.")
-st.markdown("[Contact Jerry](mailto:jerr@mail.bnu.edu.cn) · jerr@mail.bnu.edu.cn")
 
 model = st.cache_resource(load_model)()
 coverage = load_coverage()
 metal_nodes = sorted(float(z) for z in coverage)
 mixing_nodes = [1.5, 1.7]
 
-with st.sidebar:
-    st.header("Model parameters")
+with st.popover("Edit model parameters", type="primary", icon=":material/tune:"):
+    st.caption("Press Enter after typing a value. The plot updates automatically.")
     interpolate = st.checkbox("Allow intermediate composition and mixing length (experimental)")
     preset_z, preset_alpha = st.session_state.get("grid_preset", (metal_nodes[1], mixing_nodes[0]))
     if interpolate:
@@ -136,8 +151,8 @@ with st.sidebar:
     st.caption("Temperature limits follow the selected grid relation at this mass. "
                "Between grid points, the limits are interpolated.")
 
-if not np.isclose(log_luminosity, grid_luminosity, atol=.00005, rtol=0):
-    st.caption("The selected luminosity differs from the grid relation at this mass.")
+    if not np.isclose(log_luminosity, grid_luminosity, atol=.00005, rtol=0):
+        st.caption("The selected luminosity differs from the grid relation at this mass.")
 
 period, curves = predict(model, [mass, log_luminosity, temperature, hydrogen, metals,
                                  mixing_length, int(relation == "B")])
@@ -146,21 +161,10 @@ bands = model["bands"].tolist()
 band_labels = [r"Gaia $G$", r"Gaia $G_{\mathrm{BP}}$", r"Gaia $G_{\mathrm{RP}}$"]
 metric_labels = ["Gaia G", "Gaia BP", "Gaia RP"]
 
-columns = st.columns(len(bands) + 1)
-columns[0].metric("Pulsation period", f"{period:.5f} d")
-for column, band, amplitude in zip(columns[1:], metric_labels, np.ptp(curves, axis=-1)):
-    column.metric(f"{band} amplitude", f"{amplitude:.4f} mag")
-
 mean_magnitudes = curves.mean(axis=-1)
-mean_columns = st.columns(len(bands))
-for column, band, mean_magnitude in zip(mean_columns, metric_labels, mean_magnitudes):
-    column.metric(f"{band} mean magnitude", f"{mean_magnitude:.4f} mag",
-                  help="Arithmetic mean of the 400 uniformly sampled phase magnitudes.")
-
+amplitudes = np.ptp(curves, axis=-1)
 png = make_figure(phase, band_labels, curves, period)
-st.image(png, width="stretch")
-st.caption("Phase zero uses the faintest Gaia G point in the reference grid. "
-           "Amplitudes are peak-to-peak magnitudes.")
+st.image(png, width=600, alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
 
 csv_buffer = io.StringIO()
 writer = csv.writer(csv_buffer)
@@ -176,3 +180,16 @@ downloads[0].download_button("Download light-curve CSV", csv_buffer.getvalue(),
                              file_name="cepheid_light_curves.csv", mime="text/csv", on_click="ignore")
 downloads[1].download_button("Download figure PNG", png, file_name="cepheid_light_curves.png",
                              mime="image/png", on_click="ignore")
+
+
+with st.expander("Period, amplitudes and mean magnitudes"):
+    st.markdown(f"**Pulsation period** {period:.5f} days")
+    rows = ["| Band | Amplitude (mag) | Mean (mag) |", "| :--- | ---: | ---: |"]
+    for band, amplitude, mean in zip(metric_labels, amplitudes, mean_magnitudes):
+        rows.append(f"| {band} | {amplitude:.4f} | {mean:.4f} |")
+    st.markdown("\n".join(rows))
+    st.caption("Mean magnitudes average the 400 phase samples. Amplitudes are peak to peak. "
+               "Phase zero uses the faintest Gaia G point in the reference grid.")
+
+st.caption("Neural network trained on theoretical pulsation models. "
+           "[Contact Jerry](mailto:jerr@mail.bnu.edu.cn)")
