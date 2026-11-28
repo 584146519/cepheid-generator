@@ -81,7 +81,7 @@ mixing_nodes = [1.5, 1.7]
 
 with st.sidebar:
     st.header("Model parameters")
-    interpolate = st.checkbox("Allow intermediate composition and mixing length")
+    interpolate = st.checkbox("Allow intermediate composition and mixing length (experimental)")
     preset_z, preset_alpha = st.session_state.get("grid_preset", (metal_nodes[1], mixing_nodes[0]))
     if interpolate:
         hydrogen_nodes = [round(1 - z - coverage[str(z)]["Y"], 4) for z in metal_nodes]
