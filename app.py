@@ -81,24 +81,34 @@ mixing_nodes = [1.5, 1.7]
 
 with st.sidebar:
     st.header("Model parameters")
-    metallicity_node = st.selectbox(
-        "Chemical composition (grid)", metal_nodes, index=1,
-        format_func=lambda z: f"X = {1 - z - coverage[str(z)]['Y']:.3f}, Z = {z:.3f}",
-    )
-    mixing_node = st.selectbox("Mixing length α (grid)", mixing_nodes, format_func=lambda a: f"{a:.1f}")
     interpolate = st.checkbox("Allow intermediate composition and mixing length")
+    preset_z, preset_alpha = st.session_state.get("grid_preset", (metal_nodes[1], mixing_nodes[0]))
     if interpolate:
+        hydrogen_nodes = [round(1 - z - coverage[str(z)]["Y"], 4) for z in metal_nodes]
+        hydrogen = st.number_input("Hydrogen mass fraction X", min(hydrogen_nodes), max(hydrogen_nodes),
+                                   round(1 - preset_z - coverage[str(preset_z)]["Y"], 4),
+                                   step=.0001, format="%.4f")
         metals = st.number_input("Metal mass fraction Z", metal_nodes[0], metal_nodes[-1],
-                                 metallicity_node, step=.0001, format="%.4f")
+                                 preset_z, step=.0001, format="%.4f")
         mixing_length = st.number_input("Mixing length α", mixing_nodes[0], mixing_nodes[-1],
-                                         mixing_node, step=.01, format="%.2f")
-        st.caption("X follows the piecewise-linear composition grid through Y(Z).")
+                                        preset_alpha, step=.01, format="%.2f")
     else:
-        metals, mixing_length = metallicity_node, mixing_node
+        metals = st.selectbox(
+            "Chemical composition (grid)", metal_nodes, index=metal_nodes.index(preset_z),
+            format_func=lambda z: f"X = {1 - z - coverage[str(z)]['Y']:.3f}, Z = {z:.3f}",
+            key="grid_composition",
+        )
+        mixing_length = st.selectbox("Mixing length α (grid)", mixing_nodes,
+                                     index=mixing_nodes.index(preset_alpha), key="grid_mixing_length")
+        st.session_state["grid_preset"] = (metals, mixing_length)
+        hydrogen = round(1 - metals - coverage[str(metals)]["Y"], 4)
 
     composition = grid_weights(metals, metal_nodes)
-    helium = sum(weight * coverage[str(z)]["Y"] for z, weight in composition)
-    hydrogen = 1 - metals - helium
+    helium = 1 - hydrogen - metals
+    grid_helium = sum(weight * coverage[str(z)]["Y"] for z, weight in composition)
+    if interpolate and not np.isclose(helium, grid_helium, rtol=0, atol=.00005):
+        st.caption("This X and Z combination is off the original composition grid. "
+                   "The ranges below use Z and α as a guide.")
     st.caption(f"X = {hydrogen:.4f} · Y = {helium:.4f} · Z = {metals:.4f} · α = {mixing_length:.2f}")
     relation = st.selectbox("Mass–luminosity relation", ("A", "B"))
 
@@ -141,6 +151,12 @@ columns[0].metric("Pulsation period", f"{period:.5f} d")
 for column, band, amplitude in zip(columns[1:], metric_labels, np.ptp(curves, axis=-1)):
     column.metric(f"{band} amplitude", f"{amplitude:.4f} mag")
 
+mean_magnitudes = curves.mean(axis=-1)
+mean_columns = st.columns(len(bands))
+for column, band, mean_magnitude in zip(mean_columns, metric_labels, mean_magnitudes):
+    column.metric(f"{band} mean magnitude", f"{mean_magnitude:.4f} mag",
+                  help="Arithmetic mean of the 400 uniformly sampled phase magnitudes.")
+
 png = make_figure(phase, band_labels, curves, period)
 st.image(png, width="stretch")
 st.caption("Phase zero uses the faintest Gaia G point in the reference grid. "
@@ -149,11 +165,12 @@ st.caption("Phase zero uses the faintest Gaia G point in the reference grid. "
 csv_buffer = io.StringIO()
 writer = csv.writer(csv_buffer)
 writer.writerow(["phase", "time_days", "period_days", *bands,
-                 "mass_solar", "logL", "teff_K", "X", "Y", "Z", "alpha", "ML"])
+                 "mass_solar", "logL", "teff_K", "X", "Y", "Z", "alpha", "ML",
+                 *[f"{band}_mean_mag" for band in bands]])
 for phase_value, magnitudes in zip(phase, curves.T):
     writer.writerow([phase_value, phase_value * period, period, *magnitudes,
                      mass, log_luminosity, temperature, round(hydrogen, 10), round(helium, 10),
-                     metals, mixing_length, relation])
+                     metals, mixing_length, relation, *mean_magnitudes])
 downloads = st.columns(2)
 downloads[0].download_button("Download light-curve CSV", csv_buffer.getvalue(),
                              file_name="cepheid_light_curves.csv", mime="text/csv", on_click="ignore")
