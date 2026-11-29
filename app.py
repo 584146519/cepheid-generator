@@ -139,6 +139,7 @@ st.html("""
 </style>
 """)
 st.title("Jerry’s Classical Cepheid Generator")
+st.markdown("**Contact Jerry** · [jerr@mail.bnu.edu.cn](mailto:jerr@mail.bnu.edu.cn)")
 
 model = st.cache_resource(load_model)()
 coverage = load_coverage()
@@ -268,5 +269,4 @@ with result_column:
 
     st.caption("Mean magnitudes average the 400 phase samples. Amplitudes are peak to peak. "
                "Phase zero uses the faintest Gaia G point in the reference grid.")
-    st.caption("Neural network trained on theoretical pulsation models. "
-               "[Contact Jerry](mailto:jerr@mail.bnu.edu.cn)")
+    st.caption("Neural network trained on theoretical pulsation models.")
