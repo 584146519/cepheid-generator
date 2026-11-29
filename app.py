@@ -82,11 +82,11 @@ st.html("""
     line-height: 1.15;
     padding-bottom: 0.35rem;
 }
-.st-key-mobile_parameter_button,
+.st-key-mobile_curve_preview,
 .st-key-mobile_metrics {
     display: none;
 }
-.st-key-curve_preview [data-testid="stImage"] img {
+:is(.st-key-curve_preview, .st-key-mobile_curve_preview) [data-testid="stImage"] img {
     width: 100%;
     height: auto;
 }
@@ -112,7 +112,7 @@ st.html("""
 :is(.st-key-desktop_metrics, .st-key-mobile_metrics) :is(th, td) {
     padding: 0.35rem 0.5rem;
 }
-.st-key-desktop_metrics .numeric {
+:is(.st-key-desktop_metrics, .st-key-mobile_metrics) .numeric {
     text-align: right;
     white-space: nowrap;
 }
@@ -124,11 +124,12 @@ st.html("""
         width: 100%;
         flex: 1 1 auto;
     }
-    .st-key-mobile_parameter_button,
+    .st-key-mobile_curve_preview,
     .st-key-mobile_metrics {
         display: flex;
     }
-    .st-key-desktop_metrics {
+    .st-key-desktop_metrics,
+    .st-key-curve_preview {
         display: none;
     }
     .stMainBlockContainer {
@@ -147,22 +148,10 @@ mixing_nodes = [1.5, 1.7]
 with st.container(key="generator_layout"):
     parameter_column, result_column = st.columns([1, 2], gap="large")
 
-with parameter_column, st.container(key="parameter_panel"):
-    show_mobile_parameters = st.session_state.get("show_mobile_parameters", False)
-    edit_button = st.button(
-        "Done editing" if show_mobile_parameters else "Edit model parameters",
-        key="mobile_parameter_button",
-        type="secondary" if show_mobile_parameters else "primary",
-        icon=":material/tune:",
-        width="stretch",
-    )
-    if edit_button:
-        st.session_state["show_mobile_parameters"] = not show_mobile_parameters
-        st.rerun()
-    if not show_mobile_parameters:
-        st.html("<style>@media (max-width: 760px) { "
-                ".st-key-parameter_fields { display: none; } }</style>")
-    parameter_panel = st.container(key="parameter_fields", border=True)
+with parameter_column:
+    mobile_preview = st.container(key="mobile_curve_preview")
+    with st.container(key="parameter_panel"):
+        parameter_panel = st.container(key="parameter_fields", border=True)
 
 desktop_metrics = parameter_column.container(key="desktop_metrics", border=True)
 
@@ -243,26 +232,22 @@ metric_labels = ["Gaia G", "Gaia BP", "Gaia RP"]
 mean_magnitudes = curves.mean(axis=-1)
 amplitudes = np.ptp(curves, axis=-1)
 png = make_figure(phase, band_labels, curves, period)
-with result_column.container(key="curve_preview"):
-    st.image(png, width="stretch", alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
+desktop_preview = result_column.container(key="curve_preview")
+for preview in (desktop_preview, mobile_preview):
+    preview.image(png, width="stretch", alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
 
-rows = ["| Band | Amplitude (mag) | Mean (mag) |", "| :--- | ---: | ---: |"]
-for band, amplitude, mean in zip(metric_labels, amplitudes, mean_magnitudes):
-    rows.append(f"| {band} | {amplitude:.4f} | {mean:.4f} |")
-metrics = f"**Pulsation period** {period:.5f} days\n\n" + "\n".join(rows)
-with desktop_metrics:
-    band_rows = "".join(
-        f'<tr><td>{band}</td><td class="numeric">{amplitude:.4f}</td><td class="numeric">{mean:.4f}</td></tr>'
-        for band, amplitude, mean in zip(metric_labels, amplitudes, mean_magnitudes)
-    )
-    st.markdown(
-        '<table aria-label="Predicted period, amplitudes and mean magnitudes">'
-        '<thead><tr><th scope="col">Band</th><th scope="col" class="numeric">Amplitude (mag)</th>'
-        '<th scope="col" class="numeric">Mean (mag)</th></tr></thead>'
-        f'<tbody>{band_rows}<tr><td colspan="2">Pulsation period</td>'
-        f'<td class="numeric">{period:.5f} d</td></tr></tbody></table>',
-        unsafe_allow_html=True,
-    )
+band_rows = "".join(
+    f'<tr><td>{band}</td><td class="numeric">{amplitude:.4f}</td><td class="numeric">{mean:.4f}</td></tr>'
+    for band, amplitude, mean in zip(metric_labels, amplitudes, mean_magnitudes)
+)
+metrics = (
+    '<table aria-label="Predicted period, amplitudes and mean magnitudes">'
+    '<thead><tr><th scope="col">Band</th><th scope="col" class="numeric">Amplitude (mag)</th>'
+    '<th scope="col" class="numeric">Mean (mag)</th></tr></thead>'
+    f'<tbody>{band_rows}<tr><td colspan="2">Pulsation period</td>'
+    f'<td class="numeric">{period:.5f} d</td></tr></tbody></table>'
+)
+desktop_metrics.markdown(metrics, unsafe_allow_html=True)
 
 csv_buffer = io.StringIO()
 writer = csv.writer(csv_buffer)
@@ -274,15 +259,12 @@ for phase_value, magnitudes in zip(phase, curves.T):
                      mass, log_luminosity, temperature, round(hydrogen, 10), round(helium, 10),
                      metals, mixing_length, relation, *mean_magnitudes])
 with result_column:
+    st.container(key="mobile_metrics").markdown(metrics, unsafe_allow_html=True)
     downloads = st.container(horizontal=True)
     downloads.download_button("Download light-curve CSV", csv_buffer.getvalue(),
                                  file_name="cepheid_light_curves.csv", mime="text/csv", on_click="ignore")
     downloads.download_button("Download figure PNG", png, file_name="cepheid_light_curves.png",
                                  mime="image/png", on_click="ignore")
-
-    with st.container(key="mobile_metrics"):
-        with st.expander("Period, amplitudes and mean magnitudes"):
-            st.markdown(metrics)
 
     st.caption("Mean magnitudes average the 400 phase samples. Amplitudes are peak to peak. "
                "Phase zero uses the faintest Gaia G point in the reference grid.")
