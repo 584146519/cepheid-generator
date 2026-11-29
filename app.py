@@ -82,7 +82,7 @@ st.html("""
     line-height: 1.15;
     padding-bottom: 0.35rem;
 }
-.st-key-mobile_parameter_toggle,
+.st-key-mobile_parameter_button,
 .st-key-mobile_metrics {
     display: none;
 }
@@ -112,6 +112,10 @@ st.html("""
 :is(.st-key-desktop_metrics, .st-key-mobile_metrics) :is(th, td) {
     padding: 0.35rem 0.5rem;
 }
+.st-key-desktop_metrics .numeric {
+    text-align: right;
+    white-space: nowrap;
+}
 @media (max-width: 760px) {
     .st-key-generator_layout [data-testid="stHorizontalBlock"] {
         flex-direction: column;
@@ -120,7 +124,7 @@ st.html("""
         width: 100%;
         flex: 1 1 auto;
     }
-    .st-key-mobile_parameter_toggle,
+    .st-key-mobile_parameter_button,
     .st-key-mobile_metrics {
         display: flex;
     }
@@ -144,7 +148,17 @@ with st.container(key="generator_layout"):
     parameter_column, result_column = st.columns([1, 2], gap="large")
 
 with parameter_column, st.container(key="parameter_panel"):
-    show_mobile_parameters = st.toggle("Edit model parameters", key="mobile_parameter_toggle")
+    show_mobile_parameters = st.session_state.get("show_mobile_parameters", False)
+    edit_button = st.button(
+        "Done editing" if show_mobile_parameters else "Edit model parameters",
+        key="mobile_parameter_button",
+        type="secondary" if show_mobile_parameters else "primary",
+        icon=":material/tune:",
+        width="stretch",
+    )
+    if edit_button:
+        st.session_state["show_mobile_parameters"] = not show_mobile_parameters
+        st.rerun()
     if not show_mobile_parameters:
         st.html("<style>@media (max-width: 760px) { "
                 ".st-key-parameter_fields { display: none; } }</style>")
@@ -237,7 +251,18 @@ for band, amplitude, mean in zip(metric_labels, amplitudes, mean_magnitudes):
     rows.append(f"| {band} | {amplitude:.4f} | {mean:.4f} |")
 metrics = f"**Pulsation period** {period:.5f} days\n\n" + "\n".join(rows)
 with desktop_metrics:
-    st.markdown(metrics)
+    band_rows = "".join(
+        f'<tr><td>{band}</td><td class="numeric">{amplitude:.4f}</td><td class="numeric">{mean:.4f}</td></tr>'
+        for band, amplitude, mean in zip(metric_labels, amplitudes, mean_magnitudes)
+    )
+    st.markdown(
+        '<table aria-label="Predicted period, amplitudes and mean magnitudes">'
+        '<thead><tr><th scope="col">Band</th><th scope="col" class="numeric">Amplitude (mag)</th>'
+        '<th scope="col" class="numeric">Mean (mag)</th></tr></thead>'
+        f'<tbody>{band_rows}<tr><td colspan="2">Pulsation period</td>'
+        f'<td class="numeric">{period:.5f} d</td></tr></tbody></table>',
+        unsafe_allow_html=True,
+    )
 
 csv_buffer = io.StringIO()
 writer = csv.writer(csv_buffer)
