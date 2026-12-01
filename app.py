@@ -63,7 +63,7 @@ def make_figure(phase, bands, curves, shape_error):
             spine.set_linewidth(.8)
     axes[-1].set(xlim=(0, 1), xlabel="Pulsation phase")
     figure.supylabel("Magnitude (mag)", family="serif", fontsize=11)
-    figure.suptitle(f"Typical shape error (ANRMSE) ≈ {shape_error:.2f}%",
+    figure.suptitle(f"Typical shape error (ANRMSE)   {shape_error:.2f}%",
                     family="serif", fontsize=12)
     png = io.BytesIO()
     figure.savefig(png, format="png", dpi=240, facecolor="white")
@@ -75,7 +75,7 @@ st.html("""
 <style>
 .stMainBlockContainer {
     padding-top: 3rem;
-    max-width: 1250px;
+    max-width: 1700px;
     padding-inline: clamp(1rem, 4vw, 3.25rem);
 }
 .stMainBlockContainer h1 {
@@ -101,15 +101,19 @@ st.html("""
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
 }
-@media (max-width: 900px) {
-    .st-key-generator_layout > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"] {
-        flex-direction: column;
-        align-items: stretch;
-    }
-    .st-key-generator_layout :is([data-testid="stColumn"]:has(.st-key-parameter_panel),
-                              [data-testid="stColumn"]:has(.st-key-prediction_panel)) {
-        width: 100%;
-        flex: 1 1 auto;
+.st-key-generator_layout :has(> [data-testid="stColumn"] .st-key-parameter_panel) {
+    display: grid;
+    grid-template-columns: minmax(265px, 1fr) minmax(375px, 2fr) minmax(310px, 1.15fr);
+    align-items: start;
+    gap: 1rem;
+}
+.st-key-generator_layout :has(> [data-testid="stColumn"] .st-key-parameter_panel) > [data-testid="stColumn"] {
+    width: 100%;
+    min-width: 0;
+}
+@media (max-width: 1100px) {
+    .st-key-generator_layout :has(> [data-testid="stColumn"] .st-key-parameter_panel) {
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 </style>
@@ -123,7 +127,7 @@ metal_nodes = sorted(float(z) for z in coverage)
 mixing_nodes = [1.5, 1.7]
 
 with st.container(key="generator_layout"):
-    parameter_column, result_column = st.columns([1, 1.9], gap="medium")
+    parameter_column, curve_column, table_column = st.columns([1, 2, 1.15], gap="medium")
 
 with parameter_column.container(key="parameter_panel", border=True):
     st.subheader("Model parameters")
@@ -211,10 +215,10 @@ for i, (band, code) in enumerate(zip(metric_labels, ("G", "BP", "RP"))):
     amplitude_error_mag = (errors[f"amplitude_{code}_pct"] / 100) * amplitudes[i]
     mean_error = errors[f"mean_mag_{code}"]
     metric_rows.append((f"{band} amplitude", f"{amplitudes[i]:.4f} mag",
-                        f"≈ {amplitude_error_mag:.4f} mag"))
+                        f"{amplitude_error_mag:.4f} mag"))
     metric_rows.append((f"{band} mean magnitude", f"{mean_magnitudes[i]:.4f} mag",
-                        f"≈ {mean_error:.4f} mag"))
-metric_rows.append(("Pulsation period", f"{period:.5f} d", f"≈ {errors['period_d']:.4f} d"))
+                        f"{mean_error:.4f} mag"))
+metric_rows.append(("Pulsation period", f"{period:.5f} d", f"{errors['period_d']:.4f} d"))
 rows_html = "".join(
     f'<tr><td>{name}</td><td class="numeric">{value}</td><td class="numeric">{error}</td></tr>'
     for name, value, error in metric_rows
@@ -235,7 +239,7 @@ for phase_value, magnitudes in zip(phase, curves.T):
     writer.writerow([phase_value, phase_value * period, period, *magnitudes,
                      mass, log_luminosity, temperature, round(hydrogen, 10), round(helium, 10),
                      metals, mixing_length, relation, *mean_magnitudes])
-with result_column.container(key="prediction_panel", border=True):
+with curve_column.container(key="prediction_panel", border=True):
     st.subheader("Predicted light curves")
     st.image(png, width="stretch",
              alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
@@ -245,6 +249,7 @@ with result_column.container(key="prediction_panel", border=True):
     downloads.download_button("Download PNG", png, file_name="cepheid_light_curves.png",
                               mime="image/png", on_click="ignore")
 
+with table_column.container(key="properties_panel", border=True):
     st.subheader("Predicted properties")
     st.container(key="prediction_table").html(metrics)
     st.caption("Typical absolute errors are estimated from three-seed, 20-fold testing. "
