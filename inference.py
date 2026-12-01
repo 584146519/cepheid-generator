@@ -25,3 +25,18 @@ def predict(model, parameters):
     curves = features @ model["curve_weight"].T + model["curve_bias"]
     curves = curves.reshape(len(model["bands"]), len(model["phase"]))
     return period, curves * model["curve_std"] + model["curve_mean"]
+
+
+def load_error_model():
+    with np.load(Path(__file__).with_name("error_model.npz"), allow_pickle=False) as archive:
+        return dict(archive)
+
+
+def predict_errors(model, parameters):
+    """Return eight typical errors in percent, magnitudes, and days."""
+    values = np.asarray(parameters, dtype=np.float32)
+    features = (values - model["mean"]) / model["scale"]
+    for layer in (0, 2):
+        features = np.maximum(features @ model[f"{layer}.weight"].T + model[f"{layer}.bias"], 0)
+    estimates = np.exp(features @ model["4.weight"].T + model["4.bias"])
+    return dict(zip(model["outputs"].tolist(), estimates.tolist()))

@@ -9,7 +9,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.ticker import AutoMinorLocator, MultipleLocator
 
-from inference import load_model, predict
+from inference import load_error_model, load_model, predict, predict_errors
 
 
 @st.cache_data
@@ -42,7 +42,7 @@ def bounded_input(label, key, lower, upper, default, **options):
     return st.number_input(label, min_value=lower, max_value=upper, key=key, **options)
 
 
-def make_figure(phase, bands, curves, period):
+def make_figure(phase, bands, curves, period, shape_error):
     figure = Figure(figsize=(7.3, 5.7), layout="constrained", facecolor="white")
     FigureCanvasAgg(figure)
     axes = figure.subplots(len(bands), 1, sharex=True)
@@ -64,6 +64,9 @@ def make_figure(phase, bands, curves, period):
     axes[-1].set(xlim=(0, 1), xlabel="Pulsation phase")
     figure.supylabel("Magnitude (mag)", family="serif", fontsize=11)
     figure.suptitle(f"Model light curves   |   $P = {period:.5f}$ d", family="serif", fontsize=12)
+    axes[0].text(.02, .88, f"Reference ANRMSE: {shape_error:.2f}%",
+                 transform=axes[0].transAxes, va="top", fontsize=9,
+                 bbox={"facecolor": "white", "edgecolor": "none", "alpha": .9, "pad": 2})
     png = io.BytesIO()
     figure.savefig(png, format="png", dpi=240, facecolor="white")
     return png.getvalue()
@@ -142,6 +145,7 @@ st.title("Jerry’s Classical Cepheid Generator")
 st.markdown("**Contact Jerry** · [jerr@mail.bnu.edu.cn](mailto:jerr@mail.bnu.edu.cn)")
 
 model = st.cache_resource(load_model)()
+error_model = st.cache_resource(load_error_model)()
 coverage = load_coverage()
 metal_nodes = sorted(float(z) for z in coverage)
 mixing_nodes = [1.5, 1.7]
@@ -223,8 +227,10 @@ with parameter_panel:
     if not np.isclose(log_luminosity, grid_luminosity, atol=.00005, rtol=0):
         st.caption("The selected luminosity differs from the grid relation at this mass.")
 
-period, curves = predict(model, [mass, log_luminosity, temperature, hydrogen, metals,
-                                 mixing_length, int(relation == "B")])
+parameters = [mass, log_luminosity, temperature, hydrogen, metals,
+              mixing_length, int(relation == "B")]
+period, curves = predict(model, parameters)
+errors = predict_errors(error_model, parameters)
 phase = model["phase"]
 bands = model["bands"].tolist()
 band_labels = [r"Gaia $G$", r"Gaia $G_{\mathrm{BP}}$", r"Gaia $G_{\mathrm{RP}}$"]
@@ -232,21 +238,27 @@ metric_labels = ["Gaia G", "Gaia BP", "Gaia RP"]
 
 mean_magnitudes = curves.mean(axis=-1)
 amplitudes = np.ptp(curves, axis=-1)
-png = make_figure(phase, band_labels, curves, period)
+png = make_figure(phase, band_labels, curves, period, errors["shape_pct"])
 desktop_preview = result_column.container(key="curve_preview")
 for preview in (desktop_preview, mobile_preview):
     preview.image(png, width="stretch", alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
 
-band_rows = "".join(
-    f'<tr><td>{band}</td><td class="numeric">{amplitude:.4f}</td><td class="numeric">{mean:.4f}</td></tr>'
-    for band, amplitude, mean in zip(metric_labels, amplitudes, mean_magnitudes)
+metric_rows = []
+for i, (band, code) in enumerate(zip(metric_labels, ("G", "BP", "RP"))):
+    amplitude_error = errors[f"amplitude_{code}_pct"]
+    mean_error = errors[f"mean_mag_{code}"]
+    metric_rows.append((f"{band} amplitude", f"{amplitudes[i]:.4f} mag", f"{amplitude_error:.2f}%"))
+    metric_rows.append((f"{band} mean magnitude", f"{mean_magnitudes[i]:.4f} mag", f"{mean_error:.4f} mag"))
+metric_rows.append(("Pulsation period", f"{period:.5f} d", f"{errors['period_d']:.4f} d"))
+rows_html = "".join(
+    f'<tr><td>{name}</td><td class="numeric">{value}</td><td class="numeric">{error}</td></tr>'
+    for name, value, error in metric_rows
 )
 metrics = (
-    '<table aria-label="Predicted period, amplitudes and mean magnitudes">'
-    '<thead><tr><th scope="col">Band</th><th scope="col" class="numeric">Amplitude (mag)</th>'
-    '<th scope="col" class="numeric">Mean (mag)</th></tr></thead>'
-    f'<tbody>{band_rows}<tr><td colspan="2">Pulsation period</td>'
-    f'<td class="numeric">{period:.5f} d</td></tr></tbody></table>'
+    '<table aria-label="Predictions and typical reference errors">'
+    '<thead><tr><th scope="col">Quantity</th><th scope="col" class="numeric">Prediction</th>'
+    '<th scope="col" class="numeric">Reference error</th></tr></thead>'
+    f'<tbody>{rows_html}</tbody></table>'
 )
 desktop_metrics.markdown(metrics, unsafe_allow_html=True)
 
@@ -267,6 +279,16 @@ with result_column:
     downloads.download_button("Download figure PNG", png, file_name="cepheid_light_curves.png",
                                  mime="image/png", on_click="ignore")
 
+    st.caption("Reference errors are typical estimates from three-seed, 20-fold testing. "
+               "Amplitude errors are relative to the reference peak-to-peak amplitude. "
+               "The plotted ANRMSE summarizes all three light curves without phase alignment.")
+    off_grid = (
+        not np.isclose(log_luminosity, grid_luminosity, atol=.00005, rtol=0)
+        or not np.isclose(helium, grid_helium, atol=.00005, rtol=0)
+        or not any(np.isclose(metals, node, atol=1e-7, rtol=0) for node in metal_nodes)
+        or not any(np.isclose(mixing_length, node, atol=1e-7, rtol=0) for node in mixing_nodes)
+    )
+    if off_grid:
+        st.caption("Reference errors for this parameter combination are experimental.")
     st.caption("Mean magnitudes average the 400 phase samples. Amplitudes are peak to peak. "
-               "Phase zero uses the faintest Gaia G point in the reference grid.")
-    st.caption("Neural network trained on theoretical pulsation models.")
+               "Phase zero is set on the rising Gaia G branch at 15% of the amplitude above minimum brightness.")
