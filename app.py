@@ -42,8 +42,8 @@ def bounded_input(label, key, lower, upper, default, **options):
     return st.number_input(label, min_value=lower, max_value=upper, key=key, **options)
 
 
-def make_figure(phase, bands, curves, period, shape_error):
-    figure = Figure(figsize=(7.3, 5.7), layout="constrained", facecolor="white")
+def make_figure(phase, bands, curves, shape_error):
+    figure = Figure(figsize=(7.3, 4.9), layout="constrained", facecolor="white")
     FigureCanvasAgg(figure)
     axes = figure.subplots(len(bands), 1, sharex=True)
     colors = ("#262626", "#2156A0", "#A83228")
@@ -63,10 +63,8 @@ def make_figure(phase, bands, curves, period, shape_error):
             spine.set_linewidth(.8)
     axes[-1].set(xlim=(0, 1), xlabel="Pulsation phase")
     figure.supylabel("Magnitude (mag)", family="serif", fontsize=11)
-    figure.suptitle(f"Model light curves   |   $P = {period:.5f}$ d", family="serif", fontsize=12)
-    axes[0].text(.02, .88, f"Reference ANRMSE: {shape_error:.2f}%",
-                 transform=axes[0].transAxes, va="top", fontsize=9,
-                 bbox={"facecolor": "white", "edgecolor": "none", "alpha": .9, "pad": 2})
+    figure.suptitle(f"Typical shape error (ANRMSE) ≈ {shape_error:.2f}%",
+                    family="serif", fontsize=12)
     png = io.BytesIO()
     figure.savefig(png, format="png", dpi=240, facecolor="white")
     return png.getvalue()
@@ -76,73 +74,47 @@ st.set_page_config(page_title="Jerry’s Classical Cepheid Generator", layout="w
 st.html("""
 <style>
 .stMainBlockContainer {
-    padding-top: 3.5rem;
-    max-width: 1840px;
-    padding-inline: clamp(1.5rem, 3vw, 3.5rem);
+    padding-top: 3rem;
+    max-width: 1250px;
+    padding-inline: clamp(1rem, 4vw, 3.25rem);
 }
 .stMainBlockContainer h1 {
-    font-size: clamp(1.5rem, 5vw, 2.25rem);
+    font-size: clamp(1.6rem, 4vw, 2.25rem);
     line-height: 1.15;
-    padding-bottom: 0.35rem;
 }
-.st-key-mobile_curve_preview,
-.st-key-mobile_metrics {
-    display: none;
-}
-:is(.st-key-curve_preview, .st-key-mobile_curve_preview) [data-testid="stImage"] img {
+.st-key-prediction_panel [data-testid="stImage"] img {
     width: 100%;
     height: auto;
 }
-@media (min-width: 761px) {
-    .stMainBlockContainer { padding-top: 2.5rem; }
-    .st-key-generator_layout > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"] {
-        gap: clamp(1.25rem, 2.5vw, 2.75rem);
-    }
-    .st-key-generator_layout [data-testid="stColumn"]:has(.st-key-parameter_panel) {
-        flex: 0 0 clamp(310px, 27vw, 405px);
-    }
-    .st-key-parameter_fields [data-testid="stVerticalBlock"] {
-        gap: 0.5rem;
-    }
-    .st-key-curve_preview {
-        max-width: min(100%, 1020px, max(650px, calc((100vh - 9rem) * 1.28)));
-    }
-}
-.st-key-desktop_metrics table,
-.st-key-mobile_metrics table {
+.st-key-prediction_table table {
     width: 100%;
+    border-collapse: collapse;
+    font-size: 0.875rem;
 }
-:is(.st-key-desktop_metrics, .st-key-mobile_metrics) :is(th, td) {
-    padding: 0.35rem 0.5rem;
+.st-key-prediction_table :is(th, td) {
+    padding: 0.5rem 0.45rem;
+    border-bottom: 1px solid var(--st-border-color, #d8dce2);
+    text-align: left;
 }
-:is(.st-key-desktop_metrics, .st-key-mobile_metrics) .numeric {
+.st-key-prediction_table .numeric {
     text-align: right;
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
 }
-@media (max-width: 760px) {
-    .st-key-generator_layout [data-testid="stHorizontalBlock"] {
+@media (max-width: 900px) {
+    .st-key-generator_layout > [data-testid="stVerticalBlock"] > [data-testid="stHorizontalBlock"] {
         flex-direction: column;
+        align-items: stretch;
     }
-    .st-key-generator_layout [data-testid="stColumn"] {
+    .st-key-generator_layout :is([data-testid="stColumn"]:has(.st-key-parameter_panel),
+                              [data-testid="stColumn"]:has(.st-key-prediction_panel)) {
         width: 100%;
         flex: 1 1 auto;
-    }
-    .st-key-mobile_curve_preview,
-    .st-key-mobile_metrics {
-        display: flex;
-    }
-    .st-key-desktop_metrics,
-    .st-key-curve_preview {
-        display: none;
-    }
-    .stMainBlockContainer {
-        padding-inline: 1rem;
     }
 }
 </style>
 """)
 st.title("Jerry’s Classical Cepheid Generator")
-st.markdown("**Contact Jerry** · [jerr@mail.bnu.edu.cn](mailto:jerr@mail.bnu.edu.cn)")
 
 model = st.cache_resource(load_model)()
 error_model = st.cache_resource(load_error_model)()
@@ -151,16 +123,9 @@ metal_nodes = sorted(float(z) for z in coverage)
 mixing_nodes = [1.5, 1.7]
 
 with st.container(key="generator_layout"):
-    parameter_column, result_column = st.columns([1, 2], gap="large")
+    parameter_column, result_column = st.columns([1, 1.9], gap="medium")
 
-with parameter_column:
-    mobile_preview = st.container(key="mobile_curve_preview")
-    with st.container(key="parameter_panel"):
-        parameter_panel = st.container(key="parameter_fields", border=True)
-
-desktop_metrics = parameter_column.container(key="desktop_metrics", border=True)
-
-with parameter_panel:
+with parameter_column.container(key="parameter_panel", border=True):
     st.subheader("Model parameters")
     interpolate = st.checkbox("Allow intermediate composition and mixing length (experimental)")
     preset_z, preset_alpha = st.session_state.get("grid_preset", (metal_nodes[1], mixing_nodes[0]))
@@ -238,18 +203,18 @@ metric_labels = ["Gaia G", "Gaia BP", "Gaia RP"]
 
 mean_magnitudes = curves.mean(axis=-1)
 amplitudes = np.ptp(curves, axis=-1)
-png = make_figure(phase, band_labels, curves, period, errors["shape_pct"])
-desktop_preview = result_column.container(key="curve_preview")
-for preview in (desktop_preview, mobile_preview):
-    preview.image(png, width="stretch", alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
+png = make_figure(phase, band_labels, curves, errors["shape_pct"])
 
 metric_rows = []
 for i, (band, code) in enumerate(zip(metric_labels, ("G", "BP", "RP"))):
-    amplitude_error = errors[f"amplitude_{code}_pct"]
+    # At inference time the predicted amplitude supplies the magnitude scale.
+    amplitude_error_mag = (errors[f"amplitude_{code}_pct"] / 100) * amplitudes[i]
     mean_error = errors[f"mean_mag_{code}"]
-    metric_rows.append((f"{band} amplitude", f"{amplitudes[i]:.4f} mag", f"{amplitude_error:.2f}%"))
-    metric_rows.append((f"{band} mean magnitude", f"{mean_magnitudes[i]:.4f} mag", f"{mean_error:.4f} mag"))
-metric_rows.append(("Pulsation period", f"{period:.5f} d", f"{errors['period_d']:.4f} d"))
+    metric_rows.append((f"{band} amplitude", f"{amplitudes[i]:.4f} mag",
+                        f"≈ {amplitude_error_mag:.4f} mag"))
+    metric_rows.append((f"{band} mean magnitude", f"{mean_magnitudes[i]:.4f} mag",
+                        f"≈ {mean_error:.4f} mag"))
+metric_rows.append(("Pulsation period", f"{period:.5f} d", f"≈ {errors['period_d']:.4f} d"))
 rows_html = "".join(
     f'<tr><td>{name}</td><td class="numeric">{value}</td><td class="numeric">{error}</td></tr>'
     for name, value, error in metric_rows
@@ -257,10 +222,9 @@ rows_html = "".join(
 metrics = (
     '<table aria-label="Predictions and typical reference errors">'
     '<thead><tr><th scope="col">Quantity</th><th scope="col" class="numeric">Prediction</th>'
-    '<th scope="col" class="numeric">Reference error</th></tr></thead>'
+    '<th scope="col" class="numeric">Typical error</th></tr></thead>'
     f'<tbody>{rows_html}</tbody></table>'
 )
-desktop_metrics.markdown(metrics, unsafe_allow_html=True)
 
 csv_buffer = io.StringIO()
 writer = csv.writer(csv_buffer)
@@ -271,17 +235,21 @@ for phase_value, magnitudes in zip(phase, curves.T):
     writer.writerow([phase_value, phase_value * period, period, *magnitudes,
                      mass, log_luminosity, temperature, round(hydrogen, 10), round(helium, 10),
                      metals, mixing_length, relation, *mean_magnitudes])
-with result_column:
-    st.container(key="mobile_metrics").markdown(metrics, unsafe_allow_html=True)
+with result_column.container(key="prediction_panel", border=True):
+    st.subheader("Predicted light curves")
+    st.image(png, width="stretch",
+             alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
     downloads = st.container(horizontal=True)
-    downloads.download_button("Download light-curve CSV", csv_buffer.getvalue(),
-                                 file_name="cepheid_light_curves.csv", mime="text/csv", on_click="ignore")
-    downloads.download_button("Download figure PNG", png, file_name="cepheid_light_curves.png",
-                                 mime="image/png", on_click="ignore")
+    downloads.download_button("Download CSV", csv_buffer.getvalue(),
+                              file_name="cepheid_light_curves.csv", mime="text/csv", on_click="ignore")
+    downloads.download_button("Download PNG", png, file_name="cepheid_light_curves.png",
+                              mime="image/png", on_click="ignore")
 
-    st.caption("Reference errors are typical estimates from three-seed, 20-fold testing. "
-               "Amplitude errors are relative to the reference peak-to-peak amplitude. "
-               "The plotted ANRMSE summarizes all three light curves without phase alignment.")
+    st.subheader("Predicted properties")
+    st.container(key="prediction_table").html(metrics)
+    st.caption("Typical absolute errors are estimated from three-seed, 20-fold testing. "
+               "Amplitude errors in mag use the predicted peak-to-peak amplitude for conversion. "
+               "Shape ANRMSE covers all three bands before phase alignment.")
     off_grid = (
         not np.isclose(log_luminosity, grid_luminosity, atol=.00005, rtol=0)
         or not np.isclose(helium, grid_helium, atol=.00005, rtol=0)
@@ -292,3 +260,5 @@ with result_column:
         st.caption("Reference errors for this parameter combination are experimental.")
     st.caption("Mean magnitudes average the 400 phase samples. Amplitudes are peak to peak. "
                "Phase zero is set on the rising Gaia G branch at 15% of the amplitude above minimum brightness.")
+
+st.caption("Contact Jerry · [jerr@mail.bnu.edu.cn](mailto:jerr@mail.bnu.edu.cn)")
