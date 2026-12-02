@@ -42,14 +42,29 @@ def bounded_input(label, key, lower, upper, default, **options):
     return st.number_input(label, min_value=lower, max_value=upper, key=key, **options)
 
 
+CONFIDENCE_THRESHOLDS = (
+    ("High", 0.0016),
+    ("Moderate", 0.0625),
+    ("Low", 1),
+)
+
+
 def confidence_level(nmsd):
-    if nmsd < 0.0016:
-        return "High"
-    if nmsd < 0.0625:
-        return "Moderate"
-    if nmsd < 1:
-        return "Low"
+    for label, upper in CONFIDENCE_THRESHOLDS:
+        if nmsd < upper:
+            return label
     return "Unreliable"
+
+
+def confidence_guide():
+    rows = ["| Confidence | Estimated NMSD |", "| --- | ---: |"]
+    lower = None
+    for label, upper in CONFIDENCE_THRESHOLDS:
+        interval = f"< {upper:g}" if lower is None else f"{lower:g} ≤ NMSD < {upper:g}"
+        rows.append(f"| {label} | {interval} |")
+        lower = upper
+    rows.append(f"| Unreliable | ≥ {lower:g} |")
+    return "\n".join(rows)
 
 
 def make_figure(phase, bands, curves, nmsd, confidence):
@@ -278,6 +293,8 @@ with curve_column.container(key="prediction_panel", border=True):
                               file_name="cepheid_light_curves.csv", mime="text/csv", on_click="ignore")
     downloads.download_button("Download PNG", png, file_name="cepheid_light_curves.png",
                               mime="image/png", on_click="ignore")
+    with st.expander("Confidence thresholds"):
+        st.markdown(confidence_guide())
 
 with table_column.container(key="properties_panel", border=True):
     st.subheader("Predicted properties")
