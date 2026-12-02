@@ -42,7 +42,17 @@ def bounded_input(label, key, lower, upper, default, **options):
     return st.number_input(label, min_value=lower, max_value=upper, key=key, **options)
 
 
-def make_figure(phase, bands, curves, shape_error):
+def confidence_level(nmsd):
+    if nmsd < 0.0016:
+        return "High"
+    if nmsd < 0.0625:
+        return "Moderate"
+    if nmsd < 1:
+        return "Low"
+    return "Unreliable"
+
+
+def make_figure(phase, bands, curves, nmsd, confidence):
     figure = Figure(figsize=(7.3, 4.9), layout="constrained", facecolor="white")
     FigureCanvasAgg(figure)
     axes = figure.subplots(len(bands), 1, sharex=True)
@@ -63,8 +73,10 @@ def make_figure(phase, bands, curves, shape_error):
             spine.set_linewidth(.8)
     axes[-1].set(xlim=(0, 1), xlabel="Pulsation phase")
     figure.supylabel("Magnitude (mag)", family="serif", fontsize=11)
-    figure.suptitle(f"Typical shape error (ANRMSE)   {shape_error:.2f}%",
+    figure.suptitle(f"Estimated NMSD: {nmsd:.3g}", x=.04, ha="left",
                     family="serif", fontsize=12)
+    figure.text(.96, .984, f"Confidence: {confidence}", ha="right", va="top",
+                family="serif", fontsize=11)
     png = io.BytesIO()
     figure.savefig(png, format="png", dpi=240, facecolor="white")
     return png.getvalue()
@@ -86,6 +98,15 @@ st.html("""
     width: 100%;
     height: auto;
 }
+.prediction-heading {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: .25rem 1rem;
+}
+.prediction-heading h3 { margin: 0; padding: 0; }
+.prediction-confidence { font-size: .875rem; font-weight: 600; }
 .st-key-prediction_table table {
     width: 100%;
     border-collapse: collapse;
@@ -207,13 +228,18 @@ metric_labels = ["Gaia G", "Gaia BP", "Gaia RP"]
 
 mean_magnitudes = curves.mean(axis=-1)
 amplitudes = np.ptp(curves, axis=-1)
-png = make_figure(phase, band_labels, curves, errors["shape_pct"])
+nmsd = errors["nmsd"]
+confidence = confidence_level(nmsd)
+png = make_figure(phase, band_labels, curves, nmsd, confidence)
 
 metric_rows = []
+error_columns = {"period_error_days": errors["period_d"]}
 for i, (band, code) in enumerate(zip(metric_labels, ("G", "BP", "RP"))):
     # At inference time the predicted amplitude supplies the magnitude scale.
     amplitude_error_mag = (errors[f"amplitude_{code}_pct"] / 100) * amplitudes[i]
     mean_error = errors[f"mean_mag_{code}"]
+    error_columns[f"{bands[i]}_amplitude_error_mag"] = amplitude_error_mag
+    error_columns[f"{bands[i]}_mean_mag_error_mag"] = mean_error
     metric_rows.append((f"{band} amplitude", f"{amplitudes[i]:.4f} mag",
                         f"{amplitude_error_mag:.4f} mag"))
     metric_rows.append((f"{band} mean magnitude", f"{mean_magnitudes[i]:.4f} mag",
@@ -234,13 +260,17 @@ csv_buffer = io.StringIO()
 writer = csv.writer(csv_buffer)
 writer.writerow(["phase", "time_days", "period_days", *bands,
                  "mass_solar", "logL", "teff_K", "X", "Y", "Z", "alpha", "ML",
-                 *[f"{band}_mean_mag" for band in bands]])
+                 *[f"{band}_mean_mag" for band in bands],
+                 *[f"{band}_amplitude_mag" for band in bands],
+                 *error_columns, "estimated_nmsd", "confidence"])
 for phase_value, magnitudes in zip(phase, curves.T):
     writer.writerow([phase_value, phase_value * period, period, *magnitudes,
                      mass, log_luminosity, temperature, round(hydrogen, 10), round(helium, 10),
-                     metals, mixing_length, relation, *mean_magnitudes])
+                     metals, mixing_length, relation, *mean_magnitudes,
+                     *amplitudes, *error_columns.values(), nmsd, confidence])
 with curve_column.container(key="prediction_panel", border=True):
-    st.subheader("Predicted light curves")
+    st.html('<div class="prediction-heading"><h3>Predicted light curves</h3>'
+            f'<span class="prediction-confidence">Confidence: {confidence}</span></div>')
     st.image(png, width="stretch",
              alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
     downloads = st.container(horizontal=True)
@@ -252,9 +282,8 @@ with curve_column.container(key="prediction_panel", border=True):
 with table_column.container(key="properties_panel", border=True):
     st.subheader("Predicted properties")
     st.container(key="prediction_table").html(metrics)
-    st.caption("Typical absolute errors are estimated from three-seed, 20-fold testing. "
-               "Amplitude errors in mag use the predicted peak-to-peak amplitude for conversion. "
-               "Shape ANRMSE covers all three bands before phase alignment.")
+    st.caption("Amplitude errors in mag use the predicted peak-to-peak amplitude for conversion. "
+               "NMSD includes the three light curves and the period.")
     off_grid = (
         not np.isclose(log_luminosity, grid_luminosity, atol=.00005, rtol=0)
         or not np.isclose(helium, grid_helium, atol=.00005, rtol=0)

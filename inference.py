@@ -33,7 +33,7 @@ def load_error_model():
 
 
 def predict_errors(model, parameters):
-    """Return eight typical errors in percent, magnitudes, and days."""
+    """Return estimated NMSD and seven typical property errors."""
     values = np.asarray(parameters, dtype=np.float32)
     features = (values - model["mean"]) / model["scale"]
     for layer in (0, 2):
