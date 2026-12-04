@@ -1,6 +1,10 @@
 import csv
+import hashlib
 import io
 import json
+import re
+import time
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +13,14 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.ticker import AutoMinorLocator, MultipleLocator
 
-from inference import load_error_model, load_model, predict, predict_errors
+from inference import (
+    load_conservative_nmsd_model,
+    load_error_model,
+    load_model,
+    predict,
+    predict_conservative_nmsd,
+    predict_errors,
+)
 
 
 @st.cache_data
@@ -88,13 +99,164 @@ def make_figure(phase, bands, curves, nmsd, confidence):
             spine.set_linewidth(.8)
     axes[-1].set(xlim=(0, 1), xlabel="Pulsation phase")
     figure.supylabel("Magnitude (mag)", family="serif", fontsize=11)
-    figure.suptitle(f"Estimated NMSD: {nmsd:.3g}", x=.04, ha="left",
+    figure.suptitle(f"Conservative NMSD estimate: {nmsd:.3g}", x=.04, ha="left",
                     family="serif", fontsize=12)
     figure.text(.96, .984, f"Confidence: {confidence}", ha="right", va="top",
                 family="serif", fontsize=11)
     png = io.BytesIO()
     figure.savefig(png, format="png", dpi=240, facecolor="white")
     return png.getvalue()
+
+
+def read_batch_parameters(uploaded_file):
+    """Read named input columns from a CSV or delimited text file."""
+    text = uploaded_file.getvalue().decode("utf-8-sig")
+    lines = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    if not lines:
+        raise ValueError("The uploaded file is empty.")
+
+    sample = "\n".join(lines[:10])
+    try:
+        delimiter = csv.Sniffer().sniff(sample, delimiters=",\t;").delimiter
+        rows = list(csv.reader(lines, delimiter=delimiter))
+    except csv.Error:
+        rows = [line.split() for line in lines]
+
+    aliases = {
+        "m": "M", "mass": "M", "masssolar": "M",
+        "msun": "M", "massmsun": "M",
+        "l": "logL", "logl": "logL", "log10l": "logL", "logluminosity": "logL",
+        "logllsun": "logL", "log10llsun": "logL",
+        "t": "T", "teff": "T", "teffk": "T", "temperature": "T",
+        "temperaturek": "T", "effectivetemperature": "T",
+        "x": "X", "hydrogen": "X", "hydrogenmassfraction": "X", "xmfrac": "X",
+        "z": "Z", "metallicity": "Z", "metalmassfraction": "Z", "zmfrac": "Z",
+        "alpha": "alpha", "mixinglength": "alpha", "alphaml": "alpha",
+        "ml": "ML", "case": "ML", "mlcase": "ML", "massluminosity": "ML",
+        "massluminosityrelation": "ML", "relation": "ML",
+        "name": "name", "model": "name", "id": "name",
+    }
+
+    def normalize_header(value):
+        key = re.sub(r"[^a-z0-9]", "", value.lower())
+        return aliases.get(key)
+
+    headers = [normalize_header(value.strip()) for value in rows[0]]
+    required = ("M", "logL", "T", "X", "Z", "alpha", "ML")
+    if not all(name in headers for name in required):
+        raise ValueError(
+            "Add a header row with columns for M, logL, T, X, Z, alpha, and ML. "
+            "An optional name column sets the output filenames."
+        )
+
+    positions = {name: headers.index(name) for name in required}
+    name_position = headers.index("name") if "name" in headers else None
+    models = []
+    for row_number, row in enumerate(rows[1:], start=2):
+        if not row or all(not value.strip() for value in row):
+            continue
+        try:
+            values = [float(row[positions[name]]) for name in required[:-1]]
+            relation = row[positions["ML"]].strip().upper()
+            if relation in ("0", "0.0"):
+                relation = "A"
+            elif relation in ("1", "1.0"):
+                relation = "B"
+            if relation not in ("A", "B"):
+                raise ValueError("ML must be A or B (or 0 or 1).")
+            if not np.isfinite(values).all():
+                raise ValueError("All seven parameter values must be finite.")
+            name = row[name_position].strip() if name_position is not None else ""
+            models.append({
+                "name": name or f"model_{len(models) + 1:04d}",
+                "parameters": [*values, int(relation == "B")],
+            })
+        except (IndexError, ValueError) as error:
+            raise ValueError(f"Invalid data on row {row_number}: {error}") from error
+
+    if not models:
+        raise ValueError("The uploaded file has no model rows.")
+
+    used_names = set()
+    for model_row in models:
+        base_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", model_row["name"]).strip("._")
+        base_name = base_name or f"model_{len(used_names) + 1:04d}"
+        name = base_name
+        suffix = 2
+        while name.lower() in used_names:
+            name = f"{base_name}_{suffix}"
+            suffix += 1
+        model_row["name"] = name
+        used_names.add(name.lower())
+    return models
+
+
+def make_model_csv(model, parameters, period, curves, errors, nmsd, confidence):
+    """Create the sampled light-curve data and error estimates for one model."""
+    phase = model["phase"]
+    bands = model["bands"].tolist()
+    amplitudes = np.ptp(curves, axis=-1)
+    means = curves.mean(axis=-1)
+    property_errors = {"period_error_days": errors["period_d"]}
+    for index, band in enumerate(bands):
+        code = ("G", "BP", "RP")[index]
+        property_errors[f"{band}_amplitude_error_mag"] = (
+            errors[f"amplitude_{code}_pct"] / 100 * amplitudes[index]
+        )
+        property_errors[f"{band}_mean_mag_error_mag"] = errors[f"mean_mag_{code}"]
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([
+        "phase", "time_days", "period_days", *bands,
+        "mass_solar", "logL", "teff_K", "X", "Y", "Z", "alpha", "ML",
+        *[f"{band}_mean_mag" for band in bands],
+        *[f"{band}_amplitude_mag" for band in bands],
+        *property_errors, "estimated_nmsd", "confidence",
+    ])
+    mass, log_luminosity, temperature, hydrogen, metals, alpha, relation = parameters
+    helium = 1 - hydrogen - metals
+    for phase_value, magnitudes in zip(phase, curves.T):
+        writer.writerow([
+            phase_value, phase_value * period, period, *magnitudes,
+            mass, log_luminosity, temperature, round(hydrogen, 10), round(helium, 10), metals, alpha,
+            "B" if relation else "A", *means, *amplitudes,
+            *property_errors.values(), nmsd, confidence,
+        ])
+    return buffer.getvalue()
+
+
+def make_batch_zip(models, interpolator, typical_error_model, conservative_model, progress):
+    """Predict all uploaded models and package matching CSV and PNG files."""
+    start = time.perf_counter()
+    result = io.BytesIO()
+    with zipfile.ZipFile(result, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for index, model_row in enumerate(models, start=1):
+            parameters = model_row["parameters"]
+            period, curves = predict(interpolator, parameters)
+            errors = predict_errors(typical_error_model, parameters)
+            nmsd = predict_conservative_nmsd(conservative_model, parameters)
+            confidence = confidence_level(nmsd)
+            if not np.isfinite([period, nmsd, *errors.values()]).all() or not np.isfinite(curves).all():
+                raise ValueError(f"Model {model_row['name']} produced a non-finite prediction. Check its parameters.")
+            image = make_figure(
+                interpolator["phase"],
+                [r"Gaia $G$", r"Gaia $G_{\mathrm{BP}}$", r"Gaia $G_{\mathrm{RP}}$"],
+                curves, nmsd, confidence,
+            )
+            data = make_model_csv(
+                interpolator, parameters, period, curves, errors, nmsd, confidence
+            )
+            archive.writestr(f"data/{model_row['name']}.csv", data)
+            archive.writestr(f"images/{model_row['name']}.png", image)
+            elapsed = time.perf_counter() - start
+            average = elapsed / index
+            progress.progress(
+                index / len(models),
+                text=f"Generated {index} of {len(models)} models · "
+                     f"average {average:.2f} s per model",
+            )
+    return result.getvalue(), (time.perf_counter() - start) / len(models)
 
 
 st.set_page_config(page_title="Jerry’s Classical Cepheid Generator", layout="wide")
@@ -158,6 +320,7 @@ st.title("Jerry’s Classical Cepheid Generator")
 
 model = st.cache_resource(load_model)()
 error_model = st.cache_resource(load_error_model)()
+conservative_nmsd_model = st.cache_resource(load_conservative_nmsd_model)()
 coverage = load_coverage()
 metal_nodes = sorted(float(z) for z in coverage)
 mixing_nodes = [1.5, 1.7]
@@ -243,7 +406,7 @@ metric_labels = ["Gaia G", "Gaia BP", "Gaia RP"]
 
 mean_magnitudes = curves.mean(axis=-1)
 amplitudes = np.ptp(curves, axis=-1)
-nmsd = errors["nmsd"]
+nmsd = predict_conservative_nmsd(conservative_nmsd_model, parameters)
 confidence = confidence_level(nmsd)
 png = make_figure(phase, band_labels, curves, nmsd, confidence)
 
@@ -271,25 +434,14 @@ metrics = (
     f'<tbody>{rows_html}</tbody></table>'
 )
 
-csv_buffer = io.StringIO()
-writer = csv.writer(csv_buffer)
-writer.writerow(["phase", "time_days", "period_days", *bands,
-                 "mass_solar", "logL", "teff_K", "X", "Y", "Z", "alpha", "ML",
-                 *[f"{band}_mean_mag" for band in bands],
-                 *[f"{band}_amplitude_mag" for band in bands],
-                 *error_columns, "estimated_nmsd", "confidence"])
-for phase_value, magnitudes in zip(phase, curves.T):
-    writer.writerow([phase_value, phase_value * period, period, *magnitudes,
-                     mass, log_luminosity, temperature, round(hydrogen, 10), round(helium, 10),
-                     metals, mixing_length, relation, *mean_magnitudes,
-                     *amplitudes, *error_columns.values(), nmsd, confidence])
+csv_data = make_model_csv(model, parameters, period, curves, errors, nmsd, confidence)
 with curve_column.container(key="prediction_panel", border=True):
     st.html('<div class="prediction-heading"><h3>Predicted light curves</h3>'
             f'<span class="prediction-confidence">Confidence: {confidence}</span></div>')
     st.image(png, width="stretch",
              alt="Predicted Gaia G, BP, and RP magnitudes versus pulsation phase.")
     downloads = st.container(horizontal=True)
-    downloads.download_button("Download CSV", csv_buffer.getvalue(),
+    downloads.download_button("Download CSV", csv_data,
                               file_name="cepheid_light_curves.csv", mime="text/csv", on_click="ignore")
     downloads.download_button("Download PNG", png, file_name="cepheid_light_curves.png",
                               mime="image/png", on_click="ignore")
@@ -313,3 +465,55 @@ with table_column.container(key="properties_panel", border=True):
                "Phase zero is set on the rising Gaia G branch at 15% of the amplitude above minimum brightness.")
 
 st.caption("Contact Jerry · [jerr@mail.bnu.edu.cn](mailto:jerr@mail.bnu.edu.cn)")
+
+with st.expander("Batch generation from CSV or TXT"):
+    st.caption(
+        "Upload a table with a header row for M, logL, T, X, Z, alpha, and ML. "
+        "Use A or B for ML. An optional name column controls each model's output filenames."
+    )
+    st.code(
+        "M,logL,T,X,Z,alpha,ML,name\n"
+        "7.4,4.01,4450,0.746,0.004,1.5,B,model_1",
+        language="text",
+    )
+    uploaded_batch = st.file_uploader(
+        "Parameter table", type=("csv", "txt"), key="batch_parameter_file"
+    )
+    if uploaded_batch is not None:
+        file_bytes = uploaded_batch.getvalue()
+        batch_signature = hashlib.sha256(file_bytes).hexdigest()
+        try:
+            batch_models = read_batch_parameters(uploaded_batch)
+            st.caption(f"{len(batch_models)} models ready.")
+        except ValueError as error:
+            batch_models = None
+            st.error(str(error))
+
+        if batch_models is not None and st.button("Generate batch files", key="generate_batch"):
+            st.session_state.pop("batch_result", None)
+            progress = st.progress(0, text="Starting batch generation")
+            try:
+                archive, average_seconds = make_batch_zip(
+                    batch_models, model, error_model, conservative_nmsd_model, progress
+                )
+                st.session_state["batch_result"] = (
+                    batch_signature, archive, len(batch_models), average_seconds
+                )
+            except Exception as error:
+                st.error(f"Batch generation failed: {error}")
+
+        batch_result = st.session_state.get("batch_result")
+        if batch_result is not None and batch_result[0] == batch_signature:
+            _, archive, model_count, average_seconds = batch_result
+            st.success(
+                f"Generated {model_count} models. Average time: "
+                f"{average_seconds:.2f} seconds per model."
+            )
+            st.download_button(
+                "Download CSV and image folders",
+                archive,
+                file_name="cepheid_batch_results.zip",
+                mime="application/zip",
+                key="download_batch_results",
+                on_click="ignore",
+            )

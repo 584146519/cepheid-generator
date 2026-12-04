@@ -32,11 +32,25 @@ def load_error_model():
         return dict(archive)
 
 
-def predict_errors(model, parameters):
-    """Return estimated NMSD and seven typical property errors."""
+def load_conservative_nmsd_model():
+    with np.load(Path(__file__).with_name("conservative_nmsd_model.npz"), allow_pickle=False) as archive:
+        return dict(archive)
+
+
+def _predict_error_values(model, parameters):
     values = np.asarray(parameters, dtype=np.float32)
     features = (values - model["mean"]) / model["scale"]
     for layer in (0, 2):
         features = np.maximum(features @ model[f"{layer}.weight"].T + model[f"{layer}.bias"], 0)
-    estimates = np.exp(features @ model["4.weight"].T + model["4.bias"])
+    return np.exp(features @ model["4.weight"].T + model["4.bias"])
+
+
+def predict_errors(model, parameters):
+    """Return the original MLP error estimates, including its typical NMSD."""
+    estimates = _predict_error_values(model, parameters)
     return dict(zip(model["outputs"].tolist(), estimates.tolist()))
+
+
+def predict_conservative_nmsd(model, parameters):
+    """Return the conservative NMSD estimate for one set of parameters."""
+    return _predict_error_values(model, parameters).item()
