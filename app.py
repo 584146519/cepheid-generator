@@ -99,7 +99,7 @@ def make_figure(phase, bands, curves, nmsd, confidence):
             spine.set_linewidth(.8)
     axes[-1].set(xlim=(0, 1), xlabel="Pulsation phase")
     figure.supylabel("Magnitude (mag)", family="serif", fontsize=11)
-    figure.suptitle(f"Conservative NMSD estimate: {nmsd:.3g}", x=.04, ha="left",
+    figure.suptitle(f"Predicted NMSD: {nmsd:.3g}", x=.04, ha="left",
                     family="serif", fontsize=12)
     figure.text(.96, .984, f"Confidence: {confidence}", ha="right", va="top",
                 family="serif", fontsize=11)
