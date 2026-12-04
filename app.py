@@ -13,7 +13,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.ticker import AutoMinorLocator, MultipleLocator
 
-from inference import (
+from cepheid_inference import (
     load_conservative_nmsd_model,
     load_error_model,
     load_model,
